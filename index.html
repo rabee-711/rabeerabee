@@ -1,0 +1,1876 @@
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import { LayoutDashboard, Users, Store, Receipt, Banknote, Landmark, Settings, LogOut, ChevronLeft, ChevronRight, CheckCircle, XCircle, DollarSign, Wallet, Percent, TrendingUp, Handshake, FileText, Download, Upload, Clipboard, Image, MessageSquare } from 'lucide-react';
+import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer } from 'recharts';
+
+// --- 1. CONFIGURATION AND TYPES ----------------------------------------------
+
+const APP_ID = 'al-naami-complex';
+const PRIMARY_COLOR = 'teal'; // Tailwind colors used: teal-600, teal-800
+const ACCENT_COLOR = 'amber'; // Tailwind colors used: amber-500
+
+// Typescript Interfaces
+interface User {
+    id: string;
+    username: string;
+    role: 'admin' | 'manager';
+    passwordHash: string;
+}
+
+interface Address {
+    streetId: string;
+    shopNumber: string;
+}
+
+interface Contract {
+    id: string;
+    shopId: string;
+    tenantName: string;
+    tenantPhone: string;
+    startDate: string;
+    endDate: string;
+    monthlyRent: number;
+    contractBase64Image: string;
+    lastPaymentDate: string | null;
+}
+
+interface Payment {
+    id: string;
+    contractId: string;
+    amount: number;
+    date: string;
+    receiptPath: string; // Used for linking receipt view
+}
+
+interface Expense {
+    id: string;
+    type: 'salary' | 'maintenance' | 'bill' | 'other';
+    description: string;
+    amount: number;
+    date: string;
+    employeeId?: string; // For salary expenses
+}
+
+interface Employee {
+    id: string;
+    name: string;
+    jobTitle: string;
+    salary: number;
+}
+
+interface Street {
+    id: string;
+    name: string;
+}
+
+interface Shop {
+    id: string;
+    streetId: string;
+    number: string;
+    type: 'regular' | 'facade';
+    baseRent: number; // For calculation reference
+    status: 'vacant' | 'occupied';
+}
+
+interface Heir {
+    id: string;
+    name: string;
+    sharePercentage: number;
+    fixedAmountPayment: number;
+    paidStatus: 'paid' | 'unpaid';
+}
+
+interface AppState {
+    users: User[];
+    streets: Street[];
+    shops: Shop[];
+    contracts: Contract[];
+    payments: Payment[];
+    expenses: Expense[];
+    employees: Employee[];
+    heirs: Heir[];
+}
+
+// Initial Data & Constants
+const INITIAL_USERS: User[] = [
+    { id: '1', username: 'admin', role: 'admin', passwordHash: '123456' }, // Simple mock hash
+];
+
+const INITIAL_STATE: AppState = {
+    users: INITIAL_USERS,
+    streets: [{ id: 'S1', name: 'شارع الملك عبد العزيز' }, { id: 'S2', name: 'شارع فلسطين' }],
+    shops: [
+        { id: 'H101', streetId: 'S1', number: '101', type: 'facade', baseRent: 5000, status: 'occupied' },
+        { id: 'H102', streetId: 'S1', number: '102', type: 'regular', baseRent: 3000, status: 'vacant' },
+        { id: 'H201', streetId: 'S2', number: '201', type: 'regular', baseRent: 3500, status: 'occupied' },
+    ],
+    contracts: [
+        { id: 'C1', shopId: 'H101', tenantName: 'متجر الأنوار', tenantPhone: '96650XXXXXXX', startDate: '2024-01-01', endDate: '2025-01-01', monthlyRent: 5500, contractBase64Image: 'MockBase64Image1', lastPaymentDate: '2024-11-01' },
+        { id: 'C2', shopId: 'H201', tenantName: 'محل الرضوان', tenantPhone: '96655YYYYYYY', startDate: '2024-03-15', endDate: '2025-03-15', monthlyRent: 3800, contractBase64Image: 'MockBase64Image2', lastPaymentDate: '2024-09-15' },
+    ],
+    payments: [
+        { id: 'P1', contractId: 'C1', amount: 5500, date: '2024-01-01', receiptPath: 'C1_2024-01-01' },
+        { id: 'P2', contractId: 'C1', amount: 5500, date: '2024-11-01', receiptPath: 'C1_2024-11-01' },
+        { id: 'P3', contractId: 'C2', amount: 3800, date: '2024-03-15', receiptPath: 'C2_2024-03-15' },
+        { id: 'P4', contractId: 'C2', amount: 3800, date: '2024-09-15', receiptPath: 'C2_2024-09-15' },
+    ],
+    expenses: [
+        { id: 'E1', type: 'maintenance', description: 'صيانة مكيفات', amount: 1200, date: '2024-10-20' },
+    ],
+    employees: [
+        { id: 'EMP1', name: 'خالد محمد', jobTitle: 'فني صيانة', salary: 4500 },
+        { id: 'EMP2', name: 'علي أحمد', jobTitle: 'حارس أمن', salary: 3000 },
+    ],
+    heirs: [
+        { id: 'H1', name: 'وريث 1', sharePercentage: 50, fixedAmountPayment: 0, paidStatus: 'unpaid' },
+        { id: 'H2', name: 'وريث 2', sharePercentage: 25, fixedAmountPayment: 0, paidStatus: 'unpaid' },
+        { id: 'H3', name: 'وريث 3', sharePercentage: 25, fixedAmountPayment: 0, paidStatus: 'unpaid' },
+    ]
+};
+
+// --- 2. UTILITIES AND HOOKS --------------------------------------------------
+
+/**
+ * Custom hook for localStorage persistence.
+ */
+const useLocalStorageState = <T,>(key: string, defaultValue: T): [T, React.Dispatch<React.SetStateAction<T>>] => {
+    const [state, setState] = useState<T>(() => {
+        try {
+            const item = localStorage.getItem(key);
+            if (item) {
+                // Merge initial state properties in case local storage is partially populated
+                const stored = JSON.parse(item);
+                if (typeof stored === 'object' && stored !== null && !Array.isArray(stored)) {
+                    return { ...defaultValue, ...stored };
+                }
+                return stored;
+            }
+        } catch (error) {
+            console.error('Error loading state from localStorage:', error);
+        }
+        return defaultValue;
+    });
+
+    useEffect(() => {
+        try {
+            localStorage.setItem(key, JSON.stringify(state));
+        } catch (error) {
+            console.error('Error saving state to localStorage:', error);
+        }
+    }, [key, state]);
+
+    return [state, setState];
+};
+
+/**
+ * Formats a number to Saudi Riyal currency.
+ */
+const formatCurrency = (amount: number): string => {
+    return new Intl.NumberFormat('ar-SA', { style: 'currency', currency: 'SAR', minimumFractionDigits: 0 }).format(amount);
+};
+
+/**
+ * Generates a unique ID (simple UUID mock).
+ */
+const generateId = () => {
+    return Math.random().toString(36).substring(2, 9) + Date.now().toString(36).substring(4);
+};
+
+/**
+ * Checks if a contract is due, based on today's date and last payment date.
+ */
+const getContractStatus = (contract: Contract): 'paid' | 'due' | 'overdue' => {
+    if (!contract.lastPaymentDate) return 'overdue';
+
+    const lastPayment = new Date(contract.lastPaymentDate);
+    // Calculate the next due date (last payment date + 1 month)
+    const nextDueDate = new Date(lastPayment.getFullYear(), lastPayment.getMonth() + 1, lastPayment.getDate());
+    const today = new Date();
+    today.setHours(0, 0, 0, 0); // Normalize today
+
+    if (today < nextDueDate) {
+        return 'paid'; // Not due yet
+    } else {
+        const diffDays = (today.getTime() - nextDueDate.getTime()) / (1000 * 60 * 60 * 24);
+        if (diffDays <= 7) {
+            return 'due'; // Due within the last 7 days (or immediately)
+        } else {
+            return 'overdue'; // Overdue by more than a week
+        }
+    }
+};
+
+
+// --- 3. API MOCK (GEMINI) --------------------------------------------------
+
+const API_KEY = ""; // Using an empty string for Canvas environment
+const API_URL_BASE = 'https://generativelanguage.googleapis.com/v1beta/models/';
+const MODEL_NAME = 'gemini-2.5-flash-preview-09-2025';
+
+interface ExecutiveSummaryProps {
+    financialData: { month: string; income: number; expenses: number }[];
+    kpis: Record<string, number>;
+}
+
+const fetchExecutiveSummary = async ({ financialData, kpis }: ExecutiveSummaryProps): Promise<{ text: string, sources: any[] }> => {
+    const systemPrompt = "أنت محلل مالي تنفيذي محترف. مهمتك هي تحليل البيانات المالية المرفقة لمجمع النعامي التجاري وكتابة ملخص تنفيذي موجز (لا يتجاوز 100 كلمة) باللغة العربية. ركز على صافي الربح، الاتجاهات، ومعدل الإشغال. لا تستخدم علامات ترقيم، قوائم أو ترقيم. فقط فقرة واحدة متدفقة.";
+    
+    const financialDataString = JSON.stringify(financialData, null, 2);
+    const kpisString = JSON.stringify(kpis, null, 2);
+
+    const userQuery = `يرجى تزويدي بملخص تنفيذي للوضع المالي لمجمع النعامي التجاري بناءً على البيانات التالية: \n\n مؤشرات الأداء الرئيسية (KPIs): ${kpisString} \n\n الأداء الشهري: ${financialDataString}`;
+
+    const payload = {
+        contents: [{ parts: [{ text: userQuery }] }],
+        tools: [{ "google_search": {} }],
+        systemInstruction: {
+            parts: [{ text: systemPrompt }]
+        },
+    };
+
+    const apiUrl = `${API_URL_BASE}${MODEL_NAME}:generateContent?key=${API_KEY}`;
+
+    let response;
+    let retries = 0;
+    const maxRetries = 3;
+
+    // Exponential Backoff implementation
+    while (retries < maxRetries) {
+        try {
+            response = await fetch(apiUrl, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload)
+            });
+
+            if (!response.ok) {
+                if (response.status === 429) { // Too Many Requests
+                    retries++;
+                    await new Promise(resolve => setTimeout(resolve, Math.pow(2, retries) * 1000));
+                    continue; // Retry
+                }
+                throw new Error(`API call failed with status: ${response.status}`);
+            }
+
+            const result = await response.json();
+            const candidate = result.candidates?.[0];
+
+            if (candidate && candidate.content?.parts?.[0]?.text) {
+                const text = candidate.content.parts[0].text;
+                let sources = [];
+                const groundingMetadata = candidate.groundingMetadata;
+                if (groundingMetadata && groundingMetadata.groundingAttributions) {
+                    sources = groundingMetadata.groundingAttributions
+                        .map((attribution: any) => ({
+                            uri: attribution.web?.uri,
+                            title: attribution.web?.title,
+                        }))
+                        .filter(source => source.uri && source.title);
+                }
+                return { text, sources };
+            }
+
+            return { text: 'فشل في توليد الملخص التنفيذي. تحقق من استجابة API.', sources: [] };
+
+        } catch (error) {
+            console.error("API Call Error:", error);
+            retries++;
+            if (retries >= maxRetries) {
+                return { text: `خطأ في الاتصال بواجهة برمجة التطبيقات بعد ${maxRetries} محاولات.`, sources: [] };
+            }
+            await new Promise(resolve => setTimeout(resolve, Math.pow(2, retries) * 1000));
+        }
+    }
+    return { text: 'خطأ غير معروف في الاتصال بواجهة برمجة التطبيقات.', sources: [] };
+};
+
+
+// --- 4. SHARED COMPONENTS ----------------------------------------------------
+
+// Custom Modal Component
+const Modal: React.FC<{ title: string, isOpen: boolean, onClose: () => void, children: React.ReactNode }> = ({ title, isOpen, onClose, children }) => {
+    if (!isOpen) return null;
+
+    return (
+        <div className="fixed inset-0 bg-gray-600 bg-opacity-75 flex items-center justify-center z-50 p-4" dir="rtl">
+            <div className={`bg-white rounded-xl shadow-2xl max-w-lg w-full transform transition-all duration-300 scale-100`}>
+                <div className={`flex justify-between items-center p-4 border-b border-gray-200 bg-${PRIMARY_COLOR}-50 rounded-t-xl`}>
+                    <h3 className="text-xl font-bold text-gray-800">{title}</h3>
+                    <button onClick={onClose} className={`text-gray-500 hover:text-${PRIMARY_COLOR}-600`}>
+                        <XCircle size={24} />
+                    </button>
+                </div>
+                <div className="p-6 max-h-[80vh] overflow-y-auto">
+                    {children}
+                </div>
+            </div>
+        </div>
+    );
+};
+
+// Notification/Toast Component
+const Toast: React.FC<{ message: string | null, type: 'success' | 'error' | 'info', onClose: () => void }> = ({ message, type, onClose }) => {
+    if (!message) return null;
+
+    const color = type === 'success' ? 'bg-green-500' : type === 'error' ? 'bg-red-500' : `bg-${PRIMARY_COLOR}-500`;
+    const icon = type === 'success' ? <CheckCircle size={20} /> : type === 'error' ? <XCircle size={20} /> : <MessageSquare size={20} />;
+
+    useEffect(() => {
+        const timer = setTimeout(() => {
+            onClose();
+        }, 5000);
+        return () => clearTimeout(timer);
+    }, [message, onClose]);
+
+    return (
+        <div className={`fixed top-4 right-4 z-[100] p-4 rounded-xl shadow-lg text-white ${color} flex items-center space-x-3 space-x-reverse transition-opacity duration-300`}>
+            {icon}
+            <span className="font-medium text-sm">{message}</span>
+        </div>
+    );
+};
+
+// Side Menu Item
+const SidebarItem: React.FC<{ icon: React.ReactNode, label: string, active: boolean, onClick: () => void }> = ({ icon, label, active, onClick }) => (
+    <button
+        onClick={onClick}
+        className={`w-full text-right flex items-center p-3 rounded-lg transition-colors duration-200 ${active
+            ? `bg-${PRIMARY_COLOR}-700 text-white font-bold shadow-lg`
+            : 'text-gray-300 hover:bg-gray-700 hover:text-white'
+            } group`}
+    >
+        {icon}
+        <span className="mr-3 text-sm">{label}</span>
+    </button>
+);
+
+
+// --- 5. PAGE VIEWS (MODULES) -------------------------------------------------
+
+// A. Dashboard Component
+const Dashboard: React.FC<{ state: AppState, shops: Shop[], contracts: Contract[] }> = ({ state, shops, contracts }) => {
+    const [summary, setSummary] = useState<string | null>(null);
+    const [isLoadingAI, setIsLoadingAI] = useState(false);
+
+    // 1. Financial Calculations
+    const currentYear = new Date().getFullYear();
+    const currentMonth = new Date().getMonth();
+
+    const currentYearPayments = state.payments.filter(p => new Date(p.date).getFullYear() === currentYear);
+    const currentYearExpenses = state.expenses.filter(e => new Date(e.date).getFullYear() === currentYear);
+
+    const totalIncome = currentYearPayments.reduce((sum, p) => sum + p.amount, 0);
+    const totalExpenses = currentYearExpenses.reduce((sum, e) => sum + e.amount, 0);
+    const netProfit = totalIncome - totalExpenses;
+
+    const occupiedShops = shops.filter(s => s.status === 'occupied').length;
+    const totalShops = shops.length;
+    const occupancyRate = totalShops > 0 ? (occupiedShops / totalShops) * 100 : 0;
+
+    // 2. Monthly Data for Chart
+    const monthlyData = useMemo(() => {
+        const dataMap = new Map<number, { income: number, expenses: number }>();
+        for (let i = 0; i <= currentMonth; i++) {
+            dataMap.set(i, { income: 0, expenses: 0 });
+        }
+
+        currentYearPayments.forEach(p => {
+            const month = new Date(p.date).getMonth();
+            const data = dataMap.get(month);
+            if (data) data.income += p.amount;
+        });
+
+        currentYearExpenses.forEach(e => {
+            const month = new Date(e.date).getMonth();
+            const data = dataMap.get(month);
+            if (data) data.expenses += e.amount;
+        });
+
+        // Convert to array for Recharts, using Arabic month names
+        const monthNames = ['يناير', 'فبراير', 'مارس', 'أبريل', 'مايو', 'يونيو', 'يوليو', 'أغسطس', 'سبتمبر', 'أكتوبر', 'نوفمبر', 'ديسمبر'];
+
+        return Array.from(dataMap.entries())
+            .sort(([a], [b]) => a - b)
+            .map(([monthIndex, data]) => ({
+                month: monthNames[monthIndex],
+                الدخل: data.income,
+                المصروفات: data.expenses,
+            }));
+    }, [currentYearPayments, currentYearExpenses, currentMonth]);
+
+
+    // 3. AI Summary Handler
+    const handleAISummary = useCallback(async () => {
+        setIsLoadingAI(true);
+        setSummary('... جاري تحليل البيانات وتوليد الملخص التنفيذي ...');
+
+        const kpis = {
+            'إجمالي الدخل': totalIncome,
+            'إجمالي المصروفات': totalExpenses,
+            'صافي الربح': netProfit,
+            'معدل الإشغال': occupancyRate,
+        };
+
+        const result = await fetchExecutiveSummary({ financialData: monthlyData.map(d => ({ month: d.month, income: d.الدخل, expenses: d.المصروفات })), kpis });
+
+        setSummary(result.text);
+        setIsLoadingAI(false);
+    }, [totalIncome, totalExpenses, netProfit, occupancyRate, monthlyData]);
+
+    const kpiCards = [
+        { title: 'إجمالي الدخل (سنة مالية)', value: formatCurrency(totalIncome), icon: DollarSign, color: 'bg-green-100 text-green-800' },
+        { title: 'إجمالي المصروفات (سنة مالية)', value: formatCurrency(totalExpenses), icon: Banknote, color: 'bg-red-100 text-red-800' },
+        { title: 'صافي الربح', value: formatCurrency(netProfit), icon: TrendingUp, color: `bg-${PRIMARY_COLOR}-100 text-${PRIMARY_COLOR}-800` },
+        { title: 'معدل الإشغال', value: `${occupancyRate.toFixed(1)}%`, icon: Landmark, color: `bg-${ACCENT_COLOR}-100 text-${ACCENT_COLOR}-800` },
+    ];
+
+    return (
+        <div className="space-y-8">
+            <h1 className={`text-3xl font-extrabold text-${PRIMARY_COLOR}-800 border-r-4 border-${ACCENT_COLOR}-500 pr-3`}>لوحة التحكم الرئيسية</h1>
+
+            {/* KPI Cards */}
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
+                {kpiCards.map((card, index) => (
+                    <div key={index} className="bg-white p-6 rounded-xl shadow-lg border border-gray-100 transition duration-300 hover:shadow-xl hover:border-teal-300">
+                        <div className="flex items-center justify-between">
+                            <card.icon size={30} className={card.color.split(' ')[1]} />
+                            <p className="text-sm font-semibold text-gray-500">{card.title}</p>
+                        </div>
+                        <p className={`mt-4 text-3xl font-bold ${card.color.split(' ')[1]}`}>{card.value}</p>
+                    </div>
+                ))}
+            </div>
+
+            {/* Charts and AI Summary */}
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+                {/* Monthly Performance Chart */}
+                <div className="lg:col-span-2 bg-white p-6 rounded-xl shadow-lg">
+                    <h2 className={`text-xl font-bold mb-4 text-${PRIMARY_COLOR}-700`}>الأداء المالي الشهري ({currentYear})</h2>
+                    <div className="h-96">
+                        <ResponsiveContainer width="100%" height="100%">
+                            <BarChart data={monthlyData} margin={{ top: 20, right: 30, left: 20, bottom: 5 }}>
+                                <CartesianGrid strokeDasharray="3 3" stroke="#f3f4f6" />
+                                <XAxis dataKey="month" style={{ direction: 'rtl', textAlign: 'right' }} tick={{ fill: '#374151' }} />
+                                <YAxis tickFormatter={(value) => formatCurrency(value)} orientation="right" tick={{ fill: '#374151' }} />
+                                <Tooltip formatter={(value: number) => formatCurrency(value)} labelStyle={{ textAlign: 'right' }} />
+                                <Legend payload={[{ value: 'الدخل', type: 'rect', color: '#0d9488' }, { value: 'المصروفات', type: 'rect', color: '#dc2626' }]} />
+                                <Bar dataKey="الدخل" fill={`#0d9488`} radius={[10, 10, 0, 0]} />
+                                <Bar dataKey="المصروفات" fill="#dc2626" radius={[10, 10, 0, 0]} />
+                            </BarChart>
+                        </ResponsiveContainer>
+                    </div>
+                </div>
+
+                {/* AI Executive Summary */}
+                <div className="bg-white p-6 rounded-xl shadow-lg flex flex-col justify-between">
+                    <div>
+                        <h2 className={`text-xl font-bold mb-4 text-${ACCENT_COLOR}-700 flex items-center`}>
+                            <svg className="ml-2 w-6 h-6 text-yellow-500" fill="currentColor" viewBox="0 0 20 20"><path d="M10 2a6 6 0 00-6 6v3.586l-.707.707A1 1 0 004 14h12a1 1 0 00.707-1.707l-.707-.707V8a6 6 0 00-6-6zm-6 8h12a.5.5 0 010 1H4a.5.5 0 010-1z" clipRule="evenodd" fillRule="evenodd"></path></svg>
+                            ملخص تنفيذي (AI)
+                        </h2>
+                        <div className={`mt-4 p-4 rounded-lg bg-gray-50 border border-gray-200 min-h-[150px] transition-all duration-500 ${isLoadingAI ? 'animate-pulse' : ''}`}>
+                            {summary ? (
+                                <p className="text-gray-700 text-sm leading-6">{summary}</p>
+                            ) : (
+                                <p className="text-gray-500 text-sm">اضغط على الزر أدناه لتوليد ملخص تنفيذي فوري للوضع المالي.</p>
+                            )}
+                        </div>
+                    </div>
+                    <button
+                        onClick={handleAISummary}
+                        disabled={isLoadingAI}
+                        className={`mt-4 w-full flex items-center justify-center p-3 rounded-lg font-semibold text-white transition-colors duration-300 ${isLoadingAI ? 'bg-gray-400 cursor-not-allowed' : `bg-${ACCENT_COLOR}-500 hover:bg-${ACCENT_COLOR}-600 shadow-${ACCENT_COLOR}-500/50 shadow-md`}`}
+                    >
+                        {isLoadingAI ? 'جاري التوليد...' : 'توليد الملخص التنفيذي'}
+                        <Clipboard size={18} className="mr-2" />
+                    </button>
+                </div>
+            </div>
+
+            {/* Due Contracts List (Optional quick glance) */}
+            <div className="bg-white p-6 rounded-xl shadow-lg">
+                <h2 className={`text-xl font-bold mb-4 text-${PRIMARY_COLOR}-700`}>العقود المستحقة أو المتأخرة</h2>
+                <div className="overflow-x-auto">
+                    <table className="min-w-full divide-y divide-gray-200">
+                        <thead className={`bg-${PRIMARY_COLOR}-50`}>
+                            <tr>
+                                <th className="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase tracking-wider">المحل</th>
+                                <th className="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase tracking-wider">المستأجر</th>
+                                <th className="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase tracking-wider">الإيجار الشهري</th>
+                                <th className="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase tracking-wider">تاريخ آخر دفعة</th>
+                                <th className="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase tracking-wider">الحالة</th>
+                            </tr>
+                        </thead>
+                        <tbody className="bg-white divide-y divide-gray-200">
+                            {contracts.filter(c => getContractStatus(c) !== 'paid').map(contract => (
+                                <tr key={contract.id} className="hover:bg-gray-50">
+                                    <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-900">{shops.find(s => s.id === contract.shopId)?.number}</td>
+                                    <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-900">{contract.tenantName}</td>
+                                    <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-900">{formatCurrency(contract.monthlyRent)}</td>
+                                    <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500">{contract.lastPaymentDate ? new Date(contract.lastPaymentDate).toLocaleDateString('ar-SA') : 'لم يدفع بعد'}</td>
+                                    <td className="px-6 py-4 whitespace-nowrap text-sm font-semibold">
+                                        <span className={`px-2 inline-flex text-xs leading-5 font-semibold rounded-full ${getContractStatus(contract) === 'due' ? 'bg-yellow-100 text-yellow-800' : 'bg-red-100 text-red-800'}`}>
+                                            {getContractStatus(contract) === 'due' ? 'مستحق' : 'متأخر'}
+                                        </span>
+                                    </td>
+                                </tr>
+                            ))}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    );
+};
+
+// B. Structure Management Component
+const StructureManager: React.FC<{ state: AppState, setState: React.Dispatch<React.SetStateAction<AppState>>, shops: Shop[], streets: Street[], setToast: (msg: string, type: 'success' | 'error') => void }> = ({ state, setState, shops, streets, setToast }) => {
+    const [newStreetName, setNewStreetName] = useState('');
+    const [newShop, setNewShop] = useState<Omit<Shop, 'id' | 'status'>>({ streetId: streets[0]?.id || '', number: '', type: 'regular', baseRent: 0 });
+
+    const handleAddStreet = () => {
+        if (!newStreetName.trim()) return;
+        const newStreet: Street = { id: generateId(), name: newStreetName.trim() };
+        setState(prev => ({ ...prev, streets: [...prev.streets, newStreet] }));
+        setNewStreetName('');
+        setToast('تم إضافة الشارع بنجاح', 'success');
+    };
+
+    const handleDeleteStreet = (id: string) => {
+        if (shops.some(s => s.streetId === id)) {
+            setToast('لا يمكن حذف الشارع، توجد محلات مرتبطة به.', 'error');
+            return;
+        }
+        setState(prev => ({ ...prev, streets: prev.streets.filter(s => s.id !== id) }));
+        setToast('تم حذف الشارع بنجاح', 'success');
+    };
+
+    const handleAddShop = () => {
+        if (!newShop.number || !newShop.streetId || newShop.baseRent <= 0) {
+            setToast('يرجى ملء جميع حقول المحل بشكل صحيح.', 'error');
+            return;
+        }
+        const shopToAdd: Shop = { ...newShop, id: generateId(), status: 'vacant', baseRent: Math.round(newShop.baseRent) };
+        setState(prev => ({ ...prev, shops: [...prev.shops, shopToAdd] }));
+        setNewShop({ streetId: newShop.streetId, number: '', type: 'regular', baseRent: 0 });
+        setToast('تم إضافة المحل بنجاح', 'success');
+    };
+
+    return (
+        <div className="space-y-8">
+            <h1 className={`text-3xl font-extrabold text-${PRIMARY_COLOR}-800 border-r-4 border-${ACCENT_COLOR}-500 pr-3`}>إدارة الهيكل والمحلات</h1>
+
+            {/* Streets Management */}
+            <div className="bg-white p-6 rounded-xl shadow-lg border border-gray-100">
+                <h2 className={`text-xl font-bold mb-4 text-${PRIMARY_COLOR}-700`}>إدارة الشوارع</h2>
+                <div className="flex flex-col md:flex-row gap-4 mb-4">
+                    <input
+                        type="text"
+                        placeholder="اسم الشارع الجديد"
+                        value={newStreetName}
+                        onChange={(e) => setNewStreetName(e.target.value)}
+                        className="flex-grow p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-${PRIMARY_COLOR}-500 transition duration-150"
+                    />
+                    <button
+                        onClick={handleAddStreet}
+                        className={`shrink-0 p-3 rounded-lg font-semibold text-white bg-${PRIMARY_COLOR}-600 hover:bg-${PRIMARY_COLOR}-700 transition duration-150`}
+                    >
+                        إضافة شارع
+                    </button>
+                </div>
+                <ul className="space-y-2 max-h-48 overflow-y-auto">
+                    {streets.map(street => (
+                        <li key={street.id} className="flex justify-between items-center p-3 bg-gray-50 rounded-lg border border-gray-200">
+                            <span className="font-medium text-gray-800">{street.name}</span>
+                            <button onClick={() => handleDeleteStreet(street.id)} className="text-red-500 hover:text-red-700 transition">
+                                <XCircle size={18} />
+                            </button>
+                        </li>
+                    ))}
+                </ul>
+            </div>
+
+            {/* Shops Management */}
+            <div className="bg-white p-6 rounded-xl shadow-lg border border-gray-100">
+                <h2 className={`text-xl font-bold mb-4 text-${PRIMARY_COLOR}-700`}>إضافة محل جديد</h2>
+                <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+                    <select
+                        value={newShop.streetId}
+                        onChange={(e) => setNewShop(prev => ({ ...prev, streetId: e.target.value }))}
+                        className="p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-${PRIMARY_COLOR}-500"
+                    >
+                        <option value="">اختر الشارع</option>
+                        {streets.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
+                    </select>
+                    <input
+                        type="text"
+                        placeholder="رقم المحل (مثال: 101)"
+                        value={newShop.number}
+                        onChange={(e) => setNewShop(prev => ({ ...prev, number: e.target.value }))}
+                        className="p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-${PRIMARY_COLOR}-500"
+                    />
+                    <select
+                        value={newShop.type}
+                        onChange={(e) => setNewShop(prev => ({ ...prev, type: e.target.value as 'regular' | 'facade' }))}
+                        className="p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-${PRIMARY_COLOR}-500"
+                    >
+                        <option value="regular">عادي</option>
+                        <option value="facade">واجهة (Facade)</option>
+                    </select>
+                    <input
+                        type="number"
+                        placeholder="الإيجار الأساسي"
+                        min="0"
+                        value={newShop.baseRent || ''}
+                        onChange={(e) => setNewShop(prev => ({ ...prev, baseRent: parseInt(e.target.value) || 0 }))}
+                        className="p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-${PRIMARY_COLOR}-500 text-left"
+                        dir="ltr"
+                    />
+                </div>
+                <button
+                    onClick={handleAddShop}
+                    className={`mt-4 w-full p-3 rounded-lg font-semibold text-white bg-${ACCENT_COLOR}-500 hover:bg-${ACCENT_COLOR}-600 transition duration-150`}
+                >
+                    إضافة المحل
+                </button>
+            </div>
+
+            {/* Shops List */}
+            <div className="bg-white p-6 rounded-xl shadow-lg border border-gray-100">
+                <h2 className={`text-xl font-bold mb-4 text-${PRIMARY_COLOR}-700`}>قائمة المحلات ({shops.length} محل)</h2>
+                <div className="overflow-x-auto">
+                    <table className="min-w-full divide-y divide-gray-200">
+                        <thead className={`bg-${PRIMARY_COLOR}-50`}>
+                            <tr>
+                                <th className="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase tracking-wider">الرقم</th>
+                                <th className="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase tracking-wider">الشارع</th>
+                                <th className="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase tracking-wider">النوع</th>
+                                <th className="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase tracking-wider">إيجار الأساسي</th>
+                                <th className="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase tracking-wider">الحالة</th>
+                            </tr>
+                        </thead>
+                        <tbody className="bg-white divide-y divide-gray-200">
+                            {shops.map(shop => (
+                                <tr key={shop.id} className="hover:bg-gray-50">
+                                    <td className="px-6 py-4 whitespace-nowrap text-sm font-medium text-gray-900">{shop.number}</td>
+                                    <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500">{streets.find(s => s.id === shop.streetId)?.name || 'غير معروف'}</td>
+                                    <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500">{shop.type === 'facade' ? 'واجهة' : 'عادي'}</td>
+                                    <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-900" dir="ltr">{formatCurrency(shop.baseRent)}</td>
+                                    <td className="px-6 py-4 whitespace-nowrap">
+                                        <span className={`px-2 inline-flex text-xs leading-5 font-semibold rounded-full ${shop.status === 'occupied' ? 'bg-green-100 text-green-800' : 'bg-red-100 text-red-800'}`}>
+                                            {shop.status === 'occupied' ? 'مشغول' : 'شاغر'}
+                                        </span>
+                                    </td>
+                                </tr>
+                            ))}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    );
+};
+
+// C. Contracts Manager Component
+const ContractsManager: React.FC<{ state: AppState, setState: React.Dispatch<React.SetStateAction<AppState>>, shops: Shop[], streets: Street[], setToast: (msg: string, type: 'success' | 'error') => void }> = ({ state, setState, shops, streets, setToast }) => {
+    const [isContractModalOpen, setIsContractModalOpen] = useState(false);
+    const [selectedShopId, setSelectedShopId] = useState<string | null>(null);
+    const [contractDetails, setContractDetails] = useState<Omit<Contract, 'id' | 'shopId' | 'lastPaymentDate'>>({
+        tenantName: '',
+        tenantPhone: '',
+        startDate: '',
+        endDate: '',
+        monthlyRent: 0,
+        contractBase64Image: '',
+    });
+    const [isReceiptModalOpen, setIsReceiptModalOpen] = useState(false);
+    const [receiptData, setReceiptData] = useState<Payment | null>(null);
+    const [paymentContractId, setPaymentContractId] = useState<string | null>(null);
+    const [paymentAmount, setPaymentAmount] = useState<number>(0);
+
+    const availableShops = shops.filter(s => s.status === 'vacant');
+
+    // Mapped data for display
+    const contractsWithDetails = useMemo(() => {
+        return state.contracts.map(contract => {
+            const shop = shops.find(s => s.id === contract.shopId);
+            const street = shop ? streets.find(s => s.id === shop.streetId) : null;
+            const status = getContractStatus(contract);
+
+            // Determine Notification urgency
+            let urgency: 'Gentle' | 'Due' | 'Overdue';
+            if (status === 'overdue') {
+                urgency = 'Overdue';
+            } else if (status === 'due') {
+                urgency = 'Due';
+            } else {
+                urgency = 'Gentle';
+            }
+
+            const paymentDate = contract.lastPaymentDate ? new Date(contract.lastPaymentDate).toLocaleDateString('ar-SA') : '---';
+
+            return {
+                ...contract,
+                shopNumber: shop?.number || 'غير معروف',
+                streetName: street?.name || '---',
+                status,
+                urgency,
+                paymentDate
+            };
+        });
+    }, [state.contracts, shops, streets]);
+
+
+    // Contract Handler
+    const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+        const file = e.target.files?.[0];
+        if (file) {
+            const reader = new FileReader();
+            reader.onloadend = () => {
+                setContractDetails(prev => ({ ...prev, contractBase64Image: reader.result as string }));
+                setToast('تم تحميل صورة العقد بنجاح', 'success');
+            };
+            reader.onerror = () => setToast('فشل تحميل الملف', 'error');
+            reader.readAsDataURL(file);
+        }
+    };
+
+    const handleSaveContract = () => {
+        if (!selectedShopId || !contractDetails.tenantName || !contractDetails.monthlyRent || !contractDetails.startDate || !contractDetails.endDate) {
+            setToast('يرجى ملء جميع الحقول المطلوبة.', 'error');
+            return;
+        }
+
+        const newContract: Contract = {
+            id: generateId(),
+            shopId: selectedShopId,
+            ...contractDetails,
+            lastPaymentDate: null, // Initial contract has no payment
+            monthlyRent: Math.round(contractDetails.monthlyRent)
+        };
+
+        // 1. Add contract
+        setState(prev => ({
+            ...prev,
+            contracts: [...prev.contracts, newContract],
+            // 2. Update shop status
+            shops: prev.shops.map(s => s.id === selectedShopId ? { ...s, status: 'occupied' } : s)
+        }));
+
+        setToast('تم توقيع العقد وتحديث حالة المحل بنجاح', 'success');
+        setIsContractModalOpen(false);
+        setContractDetails({ tenantName: '', tenantPhone: '', startDate: '', endDate: '', monthlyRent: 0, contractBase64Image: '' });
+    };
+
+    // Payment Handler
+    const handleRecordPayment = (contractId: string, rentAmount: number) => {
+        setPaymentContractId(contractId);
+        setPaymentAmount(rentAmount);
+        setIsReceiptModalOpen(true);
+    };
+
+    const confirmPayment = () => {
+        if (!paymentContractId || paymentAmount <= 0) return;
+
+        const today = new Date().toISOString().substring(0, 10);
+        const newPayment: Payment = {
+            id: generateId(),
+            contractId: paymentContractId,
+            amount: paymentAmount,
+            date: today,
+            receiptPath: `${paymentContractId}_${today}_${generateId().substring(0, 4)}`
+        };
+
+        // 1. Update Payments list
+        setState(prev => ({
+            ...prev,
+            payments: [...prev.payments, newPayment],
+            // 2. Update Contract's Last Payment Date
+            contracts: prev.contracts.map(c => c.id === paymentContractId ? { ...c, lastPaymentDate: today } : c)
+        }));
+
+        setToast('تم تسجيل الدفعة بنجاح. جاري توليد إيصال.', 'success');
+        setReceiptData(newPayment);
+        setIsReceiptModalOpen(false);
+        // Show receipt in the dedicated receipt view for printing
+    };
+
+    // WhatsApp/SMS Link Generator
+    const generateMessageLink = (contract: typeof contractsWithDetails[0]) => {
+        let message = '';
+        if (contract.urgency === 'Gentle') {
+            message = `تحية طيبة، نود تذكيركم بأن موعد استحقاق الإيجار القادم لعقدكم سينتهي قريباً. قيمة الإيجار: ${formatCurrency(contract.monthlyRent)}. يرجى الترتيب للدفع. شكراً لتعاونكم.`;
+        } else if (contract.urgency === 'Due') {
+            message = `تنبيه: لقد حان موعد استحقاق الإيجار لعقدكم بقيمة ${formatCurrency(contract.monthlyRent)}. يرجى تسديد المبلغ لتجنب التأخير.`;
+        } else if (contract.urgency === 'Overdue') {
+            const lastPayment = contract.lastPaymentDate ? new Date(contract.lastPaymentDate) : new Date(contract.startDate);
+            const overdueMonths = Math.floor((new Date().getTime() - lastPayment.getTime()) / (1000 * 60 * 60 * 24 * 30));
+            message = `إنذار: تأخر دفع الإيجار لعقدكم لـ ${overdueMonths} أشهر. القيمة المستحقة ${formatCurrency(contract.monthlyRent * overdueMonths)}. يرجى الدفع فوراً.`;
+        }
+
+        const encodedMessage = encodeURIComponent(message);
+        return `https://wa.me/${contract.tenantPhone.replace('+', '').replace(/\s/g, '')}?text=${encodedMessage}`;
+    };
+
+    // Receipt View Component (for printing)
+    const ReceiptView: React.FC<{ payment: Payment, contract: Contract, shop: Shop }> = ({ payment, contract, shop }) => (
+        <div className="p-8 bg-white border border-gray-300 rounded-xl shadow-2xl max-w-xl mx-auto my-10 print:shadow-none print:border-0 print:m-0 print:p-0">
+            <div id="receipt-content" className="p-6 border-2 border-dashed border-${PRIMARY_COLOR}-400 rounded-lg">
+                <div className={`text-center mb-6 border-b pb-4 border-${ACCENT_COLOR}-500`}>
+                    <h1 className={`text-2xl font-extrabold text-${PRIMARY_COLOR}-800`}>إيصال دفع إيجار</h1>
+                    <h2 className={`text-lg font-medium text-${ACCENT_COLOR}-600`}>مجمع النعامي التجاري</h2>
+                </div>
+
+                <div className="grid grid-cols-2 gap-4 text-sm mb-6">
+                    <div className="text-right">
+                        <p className="font-semibold text-gray-700">تاريخ الإيصال:</p>
+                        <p className="text-gray-900 font-bold">{new Date(payment.date).toLocaleDateString('ar-SA')}</p>
+                    </div>
+                    <div className="text-left">
+                        <p className="font-semibold text-gray-700">رقم الإيصال:</p>
+                        <p className="text-gray-900 font-bold" dir="ltr">{payment.receiptPath}</p>
+                    </div>
+                </div>
+
+                <div className={`p-4 mb-6 rounded-lg bg-${PRIMARY_COLOR}-50 border border-${PRIMARY_COLOR}-200`}>
+                    <p className="font-bold text-lg text-${PRIMARY_COLOR}-800">تفاصيل الدفع</p>
+                    <div className="flex justify-between mt-2">
+                        <span className="text-gray-700">المبلغ المدفوع:</span>
+                        <span className="font-bold text-xl text-green-600" dir="ltr">{formatCurrency(payment.amount)}</span>
+                    </div>
+                </div>
+
+                <div className="space-y-3 text-sm">
+                    <h3 className="font-bold text-md border-b pb-1 text-gray-700">تفاصيل العقد</h3>
+                    <p><span className="font-semibold ml-2">المستأجر:</span> {contract.tenantName}</p>
+                    <p><span className="font-semibold ml-2">رقم المحل:</span> {shop.number}</p>
+                    <p><span className="font-semibold ml-2">مدة العقد:</span> {new Date(contract.startDate).toLocaleDateString('ar-SA')} - {new Date(contract.endDate).toLocaleDateString('ar-SA')}</p>
+                    <p><span className="font-semibold ml-2">إيجار شهري:</span> <span dir="ltr">{formatCurrency(contract.monthlyRent)}</span></p>
+                </div>
+
+                <div className="mt-8 pt-4 border-t border-gray-300 text-center text-xs text-gray-500">
+                    <p>هذا الإيصال مُنشأ آليًا من نظام مجمع النعامي. شكراً لتعاملكم.</p>
+                </div>
+            </div>
+            <div className="mt-6 text-center print:hidden">
+                <button
+                    onClick={() => window.print()}
+                    className={`p-3 rounded-lg font-semibold text-white bg-${PRIMARY_COLOR}-600 hover:bg-${PRIMARY_COLOR}-700 transition duration-150`}
+                >
+                    طباعة الإيصال
+                    <FileText size={18} className="mr-2 inline" />
+                </button>
+            </div>
+        </div>
+    );
+
+    // Conditional rendering for the receipt view
+    if (receiptData) {
+        const contract = state.contracts.find(c => c.id === receiptData.contractId);
+        const shop = contract ? shops.find(s => s.id === contract.shopId) : null;
+        if (contract && shop) {
+            return (
+                <div className="p-4">
+                    <button onClick={() => setReceiptData(null)} className="mb-4 text-gray-600 hover:text-${PRIMARY_COLOR}-600 flex items-center print:hidden">
+                        <ChevronRight size={20} className="ml-1" />
+                        العودة إلى إدارة العقود
+                    </button>
+                    <ReceiptView payment={receiptData} contract={contract} shop={shop} />
+                </div>
+            );
+        }
+    }
+
+
+    return (
+        <div className="space-y-8">
+            <h1 className={`text-3xl font-extrabold text-${PRIMARY_COLOR}-800 border-r-4 border-${ACCENT_COLOR}-500 pr-3`}>إدارة العقود والإيجارات</h1>
+
+            {/* Contract List */}
+            <div className="bg-white p-6 rounded-xl shadow-lg border border-gray-100">
+                <div className="flex justify-between items-center mb-4">
+                    <h2 className={`text-xl font-bold text-${PRIMARY_COLOR}-700`}>قائمة العقود النشطة</h2>
+                    <button
+                        onClick={() => { setSelectedShopId(availableShops[0]?.id || null); setIsContractModalOpen(true); }}
+                        disabled={availableShops.length === 0}
+                        className={`p-2 px-4 rounded-lg font-semibold text-white bg-${ACCENT_COLOR}-500 hover:bg-${ACCENT_COLOR}-600 transition duration-150 disabled:bg-gray-400`}
+                    >
+                        إضافة عقد جديد
+                    </button>
+                </div>
+
+                <div className="overflow-x-auto">
+                    <table className="min-w-full divide-y divide-gray-200">
+                        <thead className={`bg-${PRIMARY_COLOR}-50`}>
+                            <tr>
+                                <th className="px-4 py-3 text-right text-xs font-medium text-gray-500 uppercase tracking-wider">المحل</th>
+                                <th className="px-4 py-3 text-right text-xs font-medium text-gray-500 uppercase tracking-wider">المستأجر</th>
+                                <th className="px-4 py-3 text-right text-xs font-medium text-gray-500 uppercase tracking-wider">الإيجار الشهري</th>
+                                <th className="px-4 py-3 text-right text-xs font-medium text-gray-500 uppercase tracking-wider">آخر دفعة</th>
+                                <th className="px-4 py-3 text-right text-xs font-medium text-gray-500 uppercase tracking-wider">حالة الاستحقاق</th>
+                                <th className="px-4 py-3 text-right text-xs font-medium text-gray-500 uppercase tracking-wider">إجراءات</th>
+                            </tr>
+                        </thead>
+                        <tbody className="bg-white divide-y divide-gray-200">
+                            {contractsWithDetails.map(contract => (
+                                <tr key={contract.id} className="hover:bg-gray-50">
+                                    <td className="px-4 py-4 whitespace-nowrap text-sm font-medium text-gray-900">{contract.shopNumber}</td>
+                                    <td className="px-4 py-4 whitespace-nowrap text-sm text-gray-900">{contract.tenantName}</td>
+                                    <td className="px-4 py-4 whitespace-nowrap text-sm text-gray-900" dir="ltr">{formatCurrency(contract.monthlyRent)}</td>
+                                    <td className="px-4 py-4 whitespace-nowrap text-sm text-gray-500">{contract.paymentDate}</td>
+                                    <td className="px-4 py-4 whitespace-nowrap">
+                                        <span className={`px-2 inline-flex text-xs leading-5 font-semibold rounded-full ${contract.status === 'paid' ? 'bg-green-100 text-green-800' : contract.status === 'due' ? 'bg-yellow-100 text-yellow-800' : 'bg-red-100 text-red-800'}`}>
+                                            {contract.status === 'paid' ? 'مدفوع' : contract.status === 'due' ? 'مستحق' : 'متأخر'}
+                                        </span>
+                                    </td>
+                                    <td className="px-4 py-4 whitespace-nowrap text-right text-sm font-medium flex space-x-2 space-x-reverse">
+                                        <button
+                                            onClick={() => handleRecordPayment(contract.id, contract.monthlyRent)}
+                                            className={`text-${PRIMARY_COLOR}-600 hover:text-${PRIMARY_COLOR}-900`}
+                                            title="تسجيل دفعة"
+                                        >
+                                            <Wallet size={18} />
+                                        </button>
+                                        <a
+                                            href={generateMessageLink(contract)}
+                                            target="_blank"
+                                            rel="noopener noreferrer"
+                                            className="text-green-500 hover:text-green-700"
+                                            title="إرسال إشعار عبر واتساب"
+                                        >
+                                            <MessageSquare size={18} />
+                                        </a>
+                                        <a
+                                            href={contract.contractBase64Image}
+                                            target="_blank"
+                                            rel="noopener noreferrer"
+                                            className={`text-${ACCENT_COLOR}-500 hover:text-${ACCENT_COLOR}-700`}
+                                            title="عرض صورة العقد"
+                                        >
+                                            <Image size={18} />
+                                        </a>
+                                    </td>
+                                </tr>
+                            ))}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+
+            {/* Add/Edit Contract Modal */}
+            <Modal title="إضافة عقد جديد" isOpen={isContractModalOpen} onClose={() => setIsContractModalOpen(false)}>
+                <div className="space-y-4">
+                    <p className="text-sm text-gray-500 mb-4">يجب تعبئة جميع الحقول المطلوبة لتوقيع العقد.</p>
+                    <label className="block">
+                        <span className="text-gray-700 font-medium">اختر المحل الشاغر:</span>
+                        <select
+                            value={selectedShopId || ''}
+                            onChange={(e) => setSelectedShopId(e.target.value)}
+                            className="mt-1 block w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-${PRIMARY_COLOR}-500"
+                            disabled={availableShops.length === 0}
+                        >
+                            {availableShops.length === 0 ? (
+                                <option value="">لا توجد محلات شاغرة</option>
+                            ) : (
+                                availableShops.map(s => <option key={s.id} value={s.id}>{s.number} ({streets.find(st => st.id === s.streetId)?.name})</option>)
+                            )}
+                        </select>
+                    </label>
+
+                    <input type="text" placeholder="اسم المستأجر" value={contractDetails.tenantName} onChange={(e) => setContractDetails(prev => ({ ...prev, tenantName: e.target.value }))} className="mt-1 block w-full p-3 border border-gray-300 rounded-lg" />
+                    <input type="tel" placeholder="رقم هاتف المستأجر (مثال: 96650XXXXXXX)" value={contractDetails.tenantPhone} onChange={(e) => setContractDetails(prev => ({ ...prev, tenantPhone: e.target.value }))} className="mt-1 block w-full p-3 border border-gray-300 rounded-lg" dir="ltr" />
+
+                    <div className="grid grid-cols-2 gap-4">
+                        <label className="block">
+                            <span className="text-gray-700 font-medium">تاريخ البدء:</span>
+                            <input type="date" value={contractDetails.startDate} onChange={(e) => setContractDetails(prev => ({ ...prev, startDate: e.target.value }))} className="mt-1 block w-full p-3 border border-gray-300 rounded-lg" dir="ltr" />
+                        </label>
+                        <label className="block">
+                            <span className="text-gray-700 font-medium">تاريخ الانتهاء:</span>
+                            <input type="date" value={contractDetails.endDate} onChange={(e) => setContractDetails(prev => ({ ...prev, endDate: e.target.value }))} className="mt-1 block w-full p-3 border border-gray-300 rounded-lg" dir="ltr" />
+                        </label>
+                    </div>
+
+                    <input type="number" placeholder="الإيجار الشهري المتفق عليه" min="1" value={contractDetails.monthlyRent || ''} onChange={(e) => setContractDetails(prev => ({ ...prev, monthlyRent: parseFloat(e.target.value) || 0 }))} className="mt-1 block w-full p-3 border border-gray-300 rounded-lg text-left" dir="ltr" />
+
+                    <label className="block border-2 border-dashed border-gray-300 p-4 rounded-lg text-center cursor-pointer hover:border-${PRIMARY_COLOR}-500 transition">
+                        <input type="file" accept="image/*" onChange={handleFileChange} className="hidden" />
+                        <Image size={24} className="mx-auto text-gray-400 mb-2" />
+                        <span className="text-sm text-gray-600">تحميل صورة العقد (اختياري)</span>
+                        {contractDetails.contractBase64Image && <p className={`text-xs text-${PRIMARY_COLOR}-600 mt-1`}>تم تحميل الصورة بنجاح.</p>}
+                    </label>
+
+                    <button
+                        onClick={handleSaveContract}
+                        disabled={availableShops.length === 0}
+                        className={`mt-4 w-full p-3 rounded-lg font-semibold text-white transition duration-150 ${availableShops.length === 0 ? 'bg-gray-400' : `bg-${PRIMARY_COLOR}-600 hover:bg-${PRIMARY_COLOR}-700`}`}
+                    >
+                        حفظ وتوقيع العقد
+                    </button>
+                </div>
+            </Modal>
+
+            {/* Record Payment Modal */}
+            <Modal title="تسجيل دفعة إيجار" isOpen={isReceiptModalOpen} onClose={() => setIsReceiptModalOpen(false)}>
+                <p className="text-lg font-semibold mb-4 text-gray-800">لتسجيل دفعة الإيجار، يرجى تأكيد المبلغ.</p>
+                <label className="block mb-4">
+                    <span className="text-gray-700 font-medium">المبلغ المدفوع (SAR):</span>
+                    <input
+                        type="number"
+                        value={paymentAmount}
+                        onChange={(e) => setPaymentAmount(parseFloat(e.target.value) || 0)}
+                        className="mt-1 block w-full p-3 border border-gray-300 rounded-lg text-left font-bold text-xl"
+                        dir="ltr"
+                    />
+                </label>
+                <button
+                    onClick={confirmPayment}
+                    disabled={paymentAmount <= 0}
+                    className={`w-full p-3 rounded-lg font-semibold text-white transition duration-150 ${paymentAmount <= 0 ? 'bg-gray-400' : 'bg-green-600 hover:bg-green-700'}`}
+                >
+                    تأكيد الدفعة وتوليد إيصال
+                </button>
+            </Modal>
+        </div>
+    );
+};
+
+// D. Finance and HR Manager
+const FinanceManager: React.FC<{ state: AppState, setState: React.Dispatch<React.SetStateAction<AppState>>, setToast: (msg: string, type: 'success' | 'error') => void }> = ({ state, setState, setToast }) => {
+    const [newExpense, setNewExpense] = useState<Omit<Expense, 'id'>>({ type: 'maintenance', description: '', amount: 0, date: new Date().toISOString().substring(0, 10), employeeId: undefined });
+    const [newEmployee, setNewEmployee] = useState<Omit<Employee, 'id'>>({ name: '', jobTitle: '', salary: 0 });
+
+    // HR - Employee CRUD
+    const handleAddEmployee = () => {
+        if (!newEmployee.name || !newEmployee.jobTitle || newEmployee.salary <= 0) {
+            setToast('يرجى ملء جميع حقول الموظف بشكل صحيح.', 'error');
+            return;
+        }
+        const employeeToAdd: Employee = { ...newEmployee, id: generateId(), salary: Math.round(newEmployee.salary) };
+        setState(prev => ({ ...prev, employees: [...prev.employees, employeeToAdd] }));
+        setNewEmployee({ name: '', jobTitle: '', salary: 0 });
+        setToast('تم إضافة الموظف بنجاح', 'success');
+    };
+
+    const handleDeleteEmployee = (id: string) => {
+        setState(prev => ({ ...prev, employees: prev.employees.filter(e => e.id !== id) }));
+        setToast('تم حذف الموظف بنجاح', 'success');
+    };
+
+    // HR - Bulk Salary Payment
+    const handlePayAllSalaries = () => {
+        if (state.employees.length === 0) {
+            setToast('لا يوجد موظفين لدفع رواتبهم.', 'info');
+            return;
+        }
+        const today = new Date().toISOString().substring(0, 10);
+        const salaryExpenses: Expense[] = state.employees.map(emp => ({
+            id: generateId(),
+            type: 'salary',
+            description: `راتب شهر ${new Date().toLocaleDateString('ar-SA', { month: 'long' })} للموظف: ${emp.name}`,
+            amount: emp.salary,
+            date: today,
+            employeeId: emp.id
+        }));
+
+        setState(prev => ({ ...prev, expenses: [...prev.expenses, ...salaryExpenses] }));
+        setToast(`تم دفع رواتب ${state.employees.length} موظف وإضافة ${salaryExpenses.length} مصروف`, 'success');
+    };
+
+    // Finance - General Expense Logging
+    const handleAddExpense = () => {
+        if (!newExpense.description || newExpense.amount <= 0 || !newExpense.date) {
+            setToast('يرجى ملء جميع حقول المصروفات بشكل صحيح.', 'error');
+            return;
+        }
+        const expenseToAdd: Expense = {
+            ...newExpense,
+            id: generateId(),
+            amount: Math.round(newExpense.amount),
+            employeeId: newExpense.type === 'salary' ? newExpense.employeeId : undefined
+        };
+        setState(prev => ({ ...prev, expenses: [...prev.expenses, expenseToAdd] }));
+        setNewExpense({ type: 'maintenance', description: '', amount: 0, date: new Date().toISOString().substring(0, 10), employeeId: undefined });
+        setToast('تم تسجيل المصروف بنجاح', 'success');
+    };
+
+    return (
+        <div className="space-y-8">
+            <h1 className={`text-3xl font-extrabold text-${PRIMARY_COLOR}-800 border-r-4 border-${ACCENT_COLOR}-500 pr-3`}>إدارة المالية والموارد البشرية</h1>
+
+            {/* HR Management */}
+            <div className="bg-white p-6 rounded-xl shadow-lg border border-gray-100">
+                <h2 className={`text-xl font-bold mb-4 text-${PRIMARY_COLOR}-700`}>إدارة الموظفين والرواتب</h2>
+                <div className="grid grid-cols-1 md:grid-cols-4 gap-4 mb-4">
+                    <input type="text" placeholder="اسم الموظف" value={newEmployee.name} onChange={(e) => setNewEmployee(prev => ({ ...prev, name: e.target.value }))} className="p-3 border border-gray-300 rounded-lg" />
+                    <input type="text" placeholder="المسمى الوظيفي" value={newEmployee.jobTitle} onChange={(e) => setNewEmployee(prev => ({ ...prev, jobTitle: e.target.value }))} className="p-3 border border-gray-300 rounded-lg" />
+                    <input type="number" placeholder="الراتب الشهري" min="0" value={newEmployee.salary || ''} onChange={(e) => setNewEmployee(prev => ({ ...prev, salary: parseInt(e.target.value) || 0 }))} className="p-3 border border-gray-300 rounded-lg text-left" dir="ltr" />
+                    <button onClick={handleAddEmployee} className={`p-3 rounded-lg font-semibold text-white bg-${PRIMARY_COLOR}-600 hover:bg-${PRIMARY_COLOR}-700 transition`}>
+                        إضافة موظف
+                    </button>
+                </div>
+
+                <div className="flex justify-between items-center mt-6 mb-4">
+                    <h3 className="font-semibold text-gray-700">قائمة الموظفين</h3>
+                    <button
+                        onClick={handlePayAllSalaries}
+                        className={`p-2 px-4 rounded-lg font-semibold text-white bg-${ACCENT_COLOR}-500 hover:bg-${ACCENT_COLOR}-600 transition shadow-md`}
+                    >
+                        دفع جميع الرواتب ({state.employees.length})
+                    </button>
+                </div>
+                <div className="overflow-x-auto">
+                    <table className="min-w-full divide-y divide-gray-200">
+                        <thead className="bg-gray-50">
+                            <tr>
+                                <th className="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase">الاسم</th>
+                                <th className="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase">الوظيفة</th>
+                                <th className="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase">الراتب</th>
+                                <th className="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase">الإجراء</th>
+                            </tr>
+                        </thead>
+                        <tbody className="bg-white divide-y divide-gray-200">
+                            {state.employees.map(emp => (
+                                <tr key={emp.id} className="hover:bg-gray-50">
+                                    <td className="px-6 py-4 whitespace-nowrap text-sm font-medium text-gray-900">{emp.name}</td>
+                                    <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500">{emp.jobTitle}</td>
+                                    <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-900" dir="ltr">{formatCurrency(emp.salary)}</td>
+                                    <td className="px-6 py-4 whitespace-nowrap text-sm">
+                                        <button onClick={() => handleDeleteEmployee(emp.id)} className="text-red-600 hover:text-red-900">حذف</button>
+                                    </td>
+                                </tr>
+                            ))}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+
+            {/* Expense Logging */}
+            <div className="bg-white p-6 rounded-xl shadow-lg border border-gray-100">
+                <h2 className={`text-xl font-bold mb-4 text-${PRIMARY_COLOR}-700`}>تسجيل المصروفات العامة</h2>
+                <div className="grid grid-cols-1 md:grid-cols-5 gap-4">
+                    <select value={newExpense.type} onChange={(e) => setNewExpense(prev => ({ ...prev, type: e.target.value as any }))} className="p-3 border border-gray-300 rounded-lg">
+                        <option value="maintenance">صيانة</option>
+                        <option value="bill">فواتير (كهرباء/ماء)</option>
+                        <option value="other">أخرى</option>
+                    </select>
+                    <input type="text" placeholder="وصف المصروف" value={newExpense.description} onChange={(e) => setNewExpense(prev => ({ ...prev, description: e.target.value }))} className="p-3 border border-gray-300 rounded-lg col-span-1 md:col-span-2" />
+                    <input type="number" placeholder="المبلغ (SAR)" min="0" value={newExpense.amount || ''} onChange={(e) => setNewExpense(prev => ({ ...prev, amount: parseInt(e.target.value) || 0 }))} className="p-3 border border-gray-300 rounded-lg text-left" dir="ltr" />
+                    <input type="date" value={newExpense.date} onChange={(e) => setNewExpense(prev => ({ ...prev, date: e.target.value }))} className="p-3 border border-gray-300 rounded-lg text-left" dir="ltr" />
+                </div>
+                <button onClick={handleAddExpense} className={`mt-4 w-full p-3 rounded-lg font-semibold text-white bg-${ACCENT_COLOR}-500 hover:bg-${ACCENT_COLOR}-600 transition`}>
+                    تسجيل المصروف
+                </button>
+
+                <h3 className="font-semibold text-gray-700 mt-6 mb-4 border-t pt-4">آخر المصروفات</h3>
+                <div className="overflow-x-auto">
+                    <table className="min-w-full divide-y divide-gray-200">
+                        <thead className="bg-gray-50">
+                            <tr>
+                                <th className="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase">النوع</th>
+                                <th className="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase">الوصف</th>
+                                <th className="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase">المبلغ</th>
+                                <th className="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase">التاريخ</th>
+                            </tr>
+                        </thead>
+                        <tbody className="bg-white divide-y divide-gray-200">
+                            {state.expenses.slice().sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()).slice(0, 5).map(exp => (
+                                <tr key={exp.id} className="hover:bg-gray-50">
+                                    <td className="px-6 py-4 whitespace-nowrap text-sm font-medium text-gray-900">{exp.type === 'salary' ? 'راتب' : exp.type === 'maintenance' ? 'صيانة' : exp.type === 'bill' ? 'فواتير' : 'أخرى'}</td>
+                                    <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500">{exp.description}</td>
+                                    <td className="px-6 py-4 whitespace-nowrap text-sm text-red-600 font-bold" dir="ltr">{formatCurrency(exp.amount)}</td>
+                                    <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500">{new Date(exp.date).toLocaleDateString('ar-SA')}</td>
+                                </tr>
+                            ))}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    );
+};
+
+// E. Heirs & Profit Distribution
+const HeirsManager: React.FC<{ state: AppState, setState: React.Dispatch<React.SetStateAction<AppState>>, setToast: (msg: string, type: 'success' | 'error') => void }> = ({ state, setState, setToast }) => {
+    const [newHeir, setNewHeir] = useState<Omit<Heir, 'id' | 'fixedAmountPayment' | 'paidStatus'>>({ name: '', sharePercentage: 0 });
+    const [fixedAmountInput, setFixedAmountInput] = useState<{ id: string, amount: number } | null>(null);
+
+    const totalIncome = state.payments.reduce((sum, p) => sum + p.amount, 0);
+    const totalExpenses = state.expenses.reduce((sum, e) => sum + e.amount, 0);
+    const netProfit = totalIncome - totalExpenses;
+
+    const totalSharePercentage = state.heirs.reduce((sum, h) => sum + h.sharePercentage, 0);
+
+    const handleAddHeir = () => {
+        if (!newHeir.name || newHeir.sharePercentage <= 0 || (totalSharePercentage + newHeir.sharePercentage) > 100) {
+            setToast('الاسم أو النسبة غير صحيحة، أو تتجاوز نسبة 100%.', 'error');
+            return;
+        }
+        const heirToAdd: Heir = { ...newHeir, id: generateId(), fixedAmountPayment: 0, paidStatus: 'unpaid', sharePercentage: newHeir.sharePercentage };
+        setState(prev => ({ ...prev, heirs: [...prev.heirs, heirToAdd] }));
+        setNewHeir({ name: '', sharePercentage: 0 });
+        setToast('تم إضافة وريث بنجاح', 'success');
+    };
+
+    const handleSetFixedAmount = (heirId: string, amount: number) => {
+        setFixedAmountInput(null);
+        if (amount < 0 || amount > netProfit) {
+            setToast('المبلغ الثابت غير صالح أو يتجاوز صافي الربح.', 'error');
+            return;
+        }
+
+        setState(prev => ({
+            ...prev,
+            heirs: prev.heirs.map(h => {
+                if (h.id === heirId) {
+                    // Calculate percentage based on the fixed amount
+                    const calculatedShare = netProfit > 0 ? (amount / netProfit) * 100 : 0;
+                    return { ...h, fixedAmountPayment: amount, sharePercentage: calculatedShare };
+                }
+                return h;
+            })
+        }));
+        setToast('تم تحديث الحصة بناءً على المبلغ الثابت بنجاح', 'success');
+    };
+
+    const handlePayHeir = (heirId: string) => {
+        setState(prev => ({
+            ...prev,
+            heirs: prev.heirs.map(h => h.id === heirId ? { ...h, paidStatus: 'paid' } : h)
+        }));
+        setToast('تم تسجيل دفع حصة وريث بنجاح', 'success');
+    };
+
+    const detailedHeirs = useMemo(() => {
+        return state.heirs.map(heir => {
+            let amount = 0;
+            if (heir.fixedAmountPayment > 0) {
+                amount = heir.fixedAmountPayment;
+            } else {
+                amount = netProfit * (heir.sharePercentage / 100);
+            }
+            return {
+                ...heir,
+                calculatedAmount: amount
+            };
+        });
+    }, [state.heirs, netProfit]);
+
+    return (
+        <div className="space-y-8">
+            <h1 className={`text-3xl font-extrabold text-${PRIMARY_COLOR}-800 border-r-4 border-${ACCENT_COLOR}-500 pr-3`}>توزيع الأرباح والورثة</h1>
+
+            {/* Profit Summary Card */}
+            <div className={`bg-white p-6 rounded-xl shadow-lg border border-${ACCENT_COLOR}-300`}>
+                <h2 className={`text-xl font-bold mb-4 text-${ACCENT_COLOR}-700 flex items-center`}>
+                    <Handshake size={24} className="ml-2" />
+                    ملخص صافي الربح
+                </h2>
+                <div className="grid grid-cols-3 gap-4 text-center">
+                    <div className="p-3 bg-gray-50 rounded-lg">
+                        <p className="text-sm text-gray-500">إجمالي الدخل</p>
+                        <p className="text-xl font-bold text-green-600" dir="ltr">{formatCurrency(totalIncome)}</p>
+                    </div>
+                    <div className="p-3 bg-gray-50 rounded-lg">
+                        <p className="text-sm text-gray-500">إجمالي المصروفات</p>
+                        <p className="text-xl font-bold text-red-600" dir="ltr">{formatCurrency(totalExpenses)}</p>
+                    </div>
+                    <div className={`p-3 rounded-lg bg-${ACCENT_COLOR}-100`}>
+                        <p className={`text-sm text-${ACCENT_COLOR}-800 font-bold`}>صافي الربح المتاح للتوزيع</p>
+                        <p className="text-2xl font-extrabold text-${PRIMARY_COLOR}-800" dir="ltr">{formatCurrency(netProfit)}</p>
+                    </div>
+                </div>
+            </div>
+
+            {/* Heirs Management */}
+            <div className="bg-white p-6 rounded-xl shadow-lg border border-gray-100">
+                <h2 className={`text-xl font-bold mb-4 text-${PRIMARY_COLOR}-700`}>إدارة الورثة وتحديد الحصص</h2>
+                <div className="flex flex-col md:flex-row gap-4 mb-6">
+                    <input type="text" placeholder="اسم الوارث" value={newHeir.name} onChange={(e) => setNewHeir(prev => ({ ...prev, name: e.target.value }))} className="flex-grow p-3 border border-gray-300 rounded-lg" />
+                    <input
+                        type="number"
+                        placeholder="نسبة الحصة (%)"
+                        min="0"
+                        max={100 - totalSharePercentage}
+                        value={newHeir.sharePercentage || ''}
+                        onChange={(e) => setNewHeir(prev => ({ ...prev, sharePercentage: parseFloat(e.target.value) || 0 }))}
+                        className="w-full md:w-1/3 p-3 border border-gray-300 rounded-lg text-left"
+                        dir="ltr"
+                    />
+                    <button onClick={handleAddHeir} className={`shrink-0 p-3 rounded-lg font-semibold text-white bg-${PRIMARY_COLOR}-600 hover:bg-${PRIMARY_COLOR}-700 transition`}>
+                        إضافة وريث
+                    </button>
+                </div>
+                <p className="text-sm text-gray-600 mb-4">إجمالي النسب الموزعة: <span className="font-bold text-red-600">{totalSharePercentage.toFixed(2)}%</span></p>
+
+                <div className="overflow-x-auto">
+                    <table className="min-w-full divide-y divide-gray-200">
+                        <thead className={`bg-${PRIMARY_COLOR}-50`}>
+                            <tr>
+                                <th className="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase">الاسم</th>
+                                <th className="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase">النسبة المئوية (%)</th>
+                                <th className="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase">المبلغ المحسوب/الثابت</th>
+                                <th className="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase">حالة الدفع</th>
+                                <th className="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase">الإجراءات</th>
+                            </tr>
+                        </thead>
+                        <tbody className="bg-white divide-y divide-gray-200">
+                            {detailedHeirs.map(heir => (
+                                <tr key={heir.id} className="hover:bg-gray-50">
+                                    <td className="px-6 py-4 whitespace-nowrap text-sm font-medium text-gray-900">{heir.name}</td>
+                                    <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500" dir="ltr">{heir.sharePercentage.toFixed(2)}%</td>
+                                    <td className="px-6 py-4 whitespace-nowrap text-sm font-bold text-green-700" dir="ltr">{formatCurrency(heir.calculatedAmount)}</td>
+                                    <td className="px-6 py-4 whitespace-nowrap">
+                                        <span className={`px-2 inline-flex text-xs leading-5 font-semibold rounded-full ${heir.paidStatus === 'paid' ? 'bg-green-100 text-green-800' : 'bg-red-100 text-red-800'}`}>
+                                            {heir.paidStatus === 'paid' ? 'مدفوع' : 'غير مدفوع'}
+                                        </span>
+                                    </td>
+                                    <td className="px-6 py-4 whitespace-nowrap text-sm flex space-x-2 space-x-reverse">
+                                        <button
+                                            onClick={() => setFixedAmountInput({ id: heir.id, amount: heir.fixedAmountPayment })}
+                                            className={`text-blue-600 hover:text-blue-900 disabled:text-gray-400`}
+                                            title="تحديد مبلغ ثابت"
+                                            disabled={heir.paidStatus === 'paid'}
+                                        >
+                                            <Percent size={18} />
+                                        </button>
+                                        <button
+                                            onClick={() => handlePayHeir(heir.id)}
+                                            className={`text-green-600 hover:text-green-900 disabled:text-gray-400`}
+                                            title="تسجيل دفع الحصة"
+                                            disabled={heir.paidStatus === 'paid'}
+                                        >
+                                            <CheckCircle size={18} />
+                                        </button>
+                                    </td>
+                                </tr>
+                            ))}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+
+            {/* Fixed Amount Modal */}
+            <Modal title="تحديد مبلغ ثابت للحصة" isOpen={fixedAmountInput !== null} onClose={() => setFixedAmountInput(null)}>
+                <p className="mb-4 text-gray-700">صافي الربح المتاح: <span className="font-bold text-${PRIMARY_COLOR}-800" dir="ltr">{formatCurrency(netProfit)}</span></p>
+                <label className="block mb-4">
+                    <span className="text-gray-700 font-medium">المبلغ الثابت (SAR):</span>
+                    <input
+                        type="number"
+                        min="0"
+                        max={netProfit}
+                        value={fixedAmountInput?.amount || ''}
+                        onChange={(e) => setFixedAmountInput(prev => prev ? { ...prev, amount: parseFloat(e.target.value) || 0 } : null)}
+                        className="mt-1 block w-full p-3 border border-gray-300 rounded-lg text-left font-bold text-xl"
+                        dir="ltr"
+                    />
+                </label>
+                <button
+                    onClick={() => fixedAmountInput && handleSetFixedAmount(fixedAmountInput.id, fixedAmountInput.amount)}
+                    disabled={fixedAmountInput === null || fixedAmountInput.amount <= 0 || fixedAmountInput.amount > netProfit}
+                    className={`w-full p-3 rounded-lg font-semibold text-white transition duration-150 ${fixedAmountInput?.amount && fixedAmountInput.amount > 0 && fixedAmountInput.amount <= netProfit ? `bg-${ACCENT_COLOR}-500 hover:bg-${ACCENT_COLOR}-600` : 'bg-gray-400'}`}
+                >
+                    تطبيق وتحديث النسبة
+                </button>
+            </Modal>
+        </div>
+    );
+};
+
+// F. Reports and Settings
+const ReportsSettings: React.FC<{ state: AppState, setState: React.Dispatch<React.SetStateAction<AppState>>, setToast: (msg: string, type: 'success' | 'error') => void }> = ({ state, setState, setToast }) => {
+    const [startDate, setStartDate] = useState('');
+    const [endDate, setEndDate] = useState('');
+    const [selectedTab, setSelectedTab] = useState<'transactions' | 'backup' | 'users'>('transactions');
+    const [fileToRestore, setFileToRestore] = useState<File | null>(null);
+
+    // Filtered Transactions
+    const filteredTransactions = useMemo(() => {
+        const start = startDate ? new Date(startDate) : null;
+        const end = endDate ? new Date(endDate) : null;
+
+        const allTransactions = [
+            ...state.payments.map(p => ({
+                type: 'دخل - إيجار',
+                amount: p.amount,
+                date: p.date,
+                details: `عقد #${p.contractId}`,
+                id: p.id,
+                isIncome: true
+            })),
+            ...state.expenses.map(e => ({
+                type: 'مصروف - ' + (e.type === 'salary' ? 'راتب' : e.type === 'maintenance' ? 'صيانة' : e.type === 'bill' ? 'فواتير' : 'أخرى'),
+                amount: e.amount,
+                date: e.date,
+                details: e.description,
+                id: e.id,
+                isIncome: false
+            }))
+        ].sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+
+        return allTransactions.filter(t => {
+            const tDate = new Date(t.date);
+            const isAfterStart = !start || tDate >= start;
+            const isBeforeEnd = !end || tDate <= end;
+            return isAfterStart && isBeforeEnd;
+        });
+
+    }, [state.payments, state.expenses, startDate, endDate]);
+
+    const incomeTotal = filteredTransactions.filter(t => t.isIncome).reduce((sum, t) => sum + t.amount, 0);
+    const expenseTotal = filteredTransactions.filter(t => !t.isIncome).reduce((sum, t) => sum + t.amount, 0);
+    const netProfit = incomeTotal - expenseTotal;
+
+
+    // Backup/Restore Handlers
+    const handleBackup = () => {
+        const backupData = JSON.stringify(state, null, 2);
+        const blob = new Blob([backupData], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `alnaami_backup_${new Date().toISOString().substring(0, 10)}.json`;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+        setToast('تم إنشاء نسخة احتياطية بنجاح', 'success');
+    };
+
+    const handleRestore = () => {
+        if (!fileToRestore) {
+            setToast('يرجى اختيار ملف لاستعادته.', 'error');
+            return;
+        }
+
+        const reader = new FileReader();
+        reader.onload = (event) => {
+            try {
+                const restoredData = JSON.parse(event.target?.result as string);
+                if (restoredData && restoredData.shops && restoredData.contracts) {
+                    setState(restoredData as AppState);
+                    localStorage.setItem(APP_ID, JSON.stringify(restoredData));
+                    setToast('تم استعادة البيانات بنجاح. قد تحتاج لإعادة تحميل الصفحة.', 'success');
+                    setFileToRestore(null);
+                } else {
+                    setToast('هيكل الملف غير صحيح. فشلت الاستعادة.', 'error');
+                }
+            } catch (e) {
+                setToast('فشل تحليل ملف JSON. تأكد من صحة التنسيق.', 'error');
+            }
+        };
+        reader.onerror = () => setToast('فشل قراءة الملف.', 'error');
+        reader.readAsText(fileToRestore);
+    };
+
+    // User Management (Simplified CRUD)
+    const handleAddUser = (e: React.FormEvent<HTMLFormElement>) => {
+        e.preventDefault();
+        const form = e.currentTarget;
+        const username = (form.elements.namedItem('username') as HTMLInputElement).value;
+        const password = (form.elements.namedItem('password') as HTMLInputElement).value;
+        const role = (form.elements.namedItem('role') as HTMLSelectElement).value as 'admin' | 'manager';
+
+        if (!username || !password) {
+            setToast('يرجى إدخال اسم المستخدم وكلمة المرور.', 'error');
+            return;
+        }
+
+        const newUser: User = { id: generateId(), username, role, passwordHash: password }; // Mock hash is plain password here
+        setState(prev => ({ ...prev, users: [...prev.users, newUser] }));
+        setToast(`تم إضافة المستخدم ${username} بنجاح`, 'success');
+        form.reset();
+    };
+
+    const handleDeleteUser = (id: string) => {
+        if (state.users.length === 1) {
+            setToast('لا يمكن حذف المستخدم الوحيد المتبقي.', 'error');
+            return;
+        }
+        setState(prev => ({ ...prev, users: prev.users.filter(u => u.id !== id) }));
+        setToast('تم حذف المستخدم بنجاح', 'success');
+    };
+
+
+    return (
+        <div className="space-y-8">
+            <h1 className={`text-3xl font-extrabold text-${PRIMARY_COLOR}-800 border-r-4 border-${ACCENT_COLOR}-500 pr-3`}>التقارير والإعدادات</h1>
+
+            <div className="bg-white p-6 rounded-xl shadow-lg border border-gray-100">
+                {/* Tabs */}
+                <div className="flex border-b border-gray-200 mb-6">
+                    <button
+                        onClick={() => setSelectedTab('transactions')}
+                        className={`p-3 font-semibold text-lg transition-colors duration-200 ${selectedTab === 'transactions' ? `border-b-4 border-${PRIMARY_COLOR}-500 text-${PRIMARY_COLOR}-800` : 'text-gray-500 hover:text-gray-700'}`}
+                    >
+                        سجل المعاملات
+                    </button>
+                    <button
+                        onClick={() => setSelectedTab('backup')}
+                        className={`p-3 font-semibold text-lg transition-colors duration-200 ${selectedTab === 'backup' ? `border-b-4 border-${PRIMARY_COLOR}-500 text-${PRIMARY_COLOR}-800` : 'text-gray-500 hover:text-gray-700'}`}
+                    >
+                        النسخ الاحتياطي والاستعادة
+                    </button>
+                    <button
+                        onClick={() => setSelectedTab('users')}
+                        className={`p-3 font-semibold text-lg transition-colors duration-200 ${selectedTab === 'users' ? `border-b-4 border-${PRIMARY_COLOR}-500 text-${PRIMARY_COLOR}-800` : 'text-gray-500 hover:text-gray-700'}`}
+                    >
+                        إدارة المستخدمين
+                    </button>
+                </div>
+
+                {/* Transactions Tab */}
+                {selectedTab === 'transactions' && (
+                    <>
+                        <h2 className={`text-xl font-bold mb-4 text-${PRIMARY_COLOR}-700`}>تقارير المعاملات (دخل ومصروفات)</h2>
+                        <div className="flex flex-col md:flex-row gap-4 mb-6">
+                            <label className="block w-full md:w-1/3">
+                                <span className="text-gray-700 text-sm">تاريخ البدء:</span>
+                                <input type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} className="mt-1 block w-full p-3 border border-gray-300 rounded-lg text-left" dir="ltr" />
+                            </label>
+                            <label className="block w-full md:w-1/3">
+                                <span className="text-gray-700 text-sm">تاريخ الانتهاء:</span>
+                                <input type="date" value={endDate} onChange={(e) => setEndDate(e.target.value)} className="mt-1 block w-full p-3 border border-gray-300 rounded-lg text-left" dir="ltr" />
+                            </label>
+                        </div>
+
+                        <div className="grid grid-cols-3 gap-4 mb-6 text-center font-bold">
+                            <div className="p-3 bg-green-100 rounded-lg text-green-800">
+                                <p>إجمالي الدخل</p>
+                                <p dir="ltr">{formatCurrency(incomeTotal)}</p>
+                            </div>
+                            <div className="p-3 bg-red-100 rounded-lg text-red-800">
+                                <p>إجمالي المصروفات</p>
+                                <p dir="ltr">{formatCurrency(expenseTotal)}</p>
+                            </div>
+                            <div className={`p-3 bg-${ACCENT_COLOR}-100 rounded-lg text-${PRIMARY_COLOR}-800`}>
+                                <p>صافي الربح</p>
+                                <p dir="ltr">{formatCurrency(netProfit)}</p>
+                            </div>
+                        </div>
+
+                        <div className="overflow-x-auto max-h-96">
+                            <table className="min-w-full divide-y divide-gray-200">
+                                <thead className={`bg-${PRIMARY_COLOR}-50 sticky top-0`}>
+                                    <tr>
+                                        <th className="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase">النوع</th>
+                                        <th className="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase">التفاصيل</th>
+                                        <th className="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase">المبلغ</th>
+                                        <th className="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase">التاريخ</th>
+                                    </tr>
+                                </thead>
+                                <tbody className="bg-white divide-y divide-gray-200">
+                                    {filteredTransactions.map(t => (
+                                        <tr key={t.id} className="hover:bg-gray-50">
+                                            <td className="px-6 py-4 whitespace-nowrap text-sm font-medium text-gray-900">{t.type}</td>
+                                            <td className="px-6 py-4 text-sm text-gray-500 max-w-xs truncate">{t.details}</td>
+                                            <td className={`px-6 py-4 whitespace-nowrap text-sm font-bold ${t.isIncome ? 'text-green-600' : 'text-red-600'}`} dir="ltr">{t.isIncome ? '+' : '-'}{formatCurrency(t.amount)}</td>
+                                            <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500">{new Date(t.date).toLocaleDateString('ar-SA')}</td>
+                                        </tr>
+                                    ))}
+                                </tbody>
+                            </table>
+                        </div>
+                    </>
+                )}
+
+                {/* Backup/Restore Tab */}
+                {selectedTab === 'backup' && (
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                        <div className="p-6 border-2 border-dashed border-gray-300 rounded-xl text-center">
+                            <Download size={30} className={`mx-auto mb-3 text-${PRIMARY_COLOR}-500`} />
+                            <h3 className="text-lg font-semibold mb-2">إنشاء نسخة احتياطية</h3>
+                            <p className="text-sm text-gray-600 mb-4">يتم تصدير جميع بيانات النظام إلى ملف JSON.</p>
+                            <button
+                                onClick={handleBackup}
+                                className={`w-full p-3 rounded-lg font-semibold text-white bg-${PRIMARY_COLOR}-600 hover:bg-${PRIMARY_COLOR}-700 transition`}
+                            >
+                                تصدير البيانات (JSON)
+                            </button>
+                        </div>
+                        <div className="p-6 border-2 border-dashed border-gray-300 rounded-xl text-center">
+                            <Upload size={30} className={`mx-auto mb-3 text-${ACCENT_COLOR}-500`} />
+                            <h3 className="text-lg font-semibold mb-2">استعادة البيانات</h3>
+                            <input
+                                type="file"
+                                accept=".json"
+                                onChange={(e) => setFileToRestore(e.target.files?.[0] || null)}
+                                className="w-full text-sm text-gray-500 file:mr-4 file:py-2 file:px-4 file:rounded-full file:border-0 file:text-sm file:font-semibold file:bg-teal-50 file:text-teal-700 hover:file:bg-teal-100 mb-4"
+                            />
+                            <button
+                                onClick={handleRestore}
+                                disabled={!fileToRestore}
+                                className={`w-full p-3 rounded-lg font-semibold text-white transition ${fileToRestore ? `bg-${ACCENT_COLOR}-500 hover:bg-${ACCENT_COLOR}-600` : 'bg-gray-400'}`}
+                            >
+                                استعادة من JSON
+                            </button>
+                        </div>
+                    </div>
+                )}
+
+                {/* User Management Tab */}
+                {selectedTab === 'users' && (
+                    <div className="space-y-6">
+                        <h3 className="text-lg font-bold text-gray-700">إضافة مستخدم جديد</h3>
+                        <form onSubmit={handleAddUser} className="grid grid-cols-1 md:grid-cols-4 gap-4">
+                            <input type="text" name="username" placeholder="اسم المستخدم" className="p-3 border border-gray-300 rounded-lg" required />
+                            <input type="password" name="password" placeholder="كلمة المرور" className="p-3 border border-gray-300 rounded-lg" required />
+                            <select name="role" className="p-3 border border-gray-300 rounded-lg">
+                                <option value="admin">مدير النظام</option>
+                                <option value="manager">مدير مالي</option>
+                            </select>
+                            <button type="submit" className={`p-3 rounded-lg font-semibold text-white bg-${PRIMARY_COLOR}-600 hover:bg-${PRIMARY_COLOR}-700 transition`}>
+                                إضافة
+                            </button>
+                        </form>
+
+                        <h3 className="text-lg font-bold text-gray-700 border-t pt-4">قائمة المستخدمين</h3>
+                        <div className="overflow-x-auto">
+                            <table className="min-w-full divide-y divide-gray-200">
+                                <thead className="bg-gray-50">
+                                    <tr>
+                                        <th className="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase">اسم المستخدم</th>
+                                        <th className="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase">الدور</th>
+                                        <th className="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase">الإجراء</th>
+                                    </tr>
+                                </thead>
+                                <tbody className="bg-white divide-y divide-gray-200">
+                                    {state.users.map(user => (
+                                        <tr key={user.id} className="hover:bg-gray-50">
+                                            <td className="px-6 py-4 whitespace-nowrap text-sm font-medium text-gray-900">{user.username}</td>
+                                            <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-500">{user.role === 'admin' ? 'مدير النظام' : 'مدير مالي'}</td>
+                                            <td className="px-6 py-4 whitespace-nowrap text-sm">
+                                                <button onClick={() => handleDeleteUser(user.id)} className="text-red-600 hover:text-red-900" disabled={state.users.length === 1}>
+                                                    حذف
+                                                </button>
+                                            </td>
+                                        </tr>
+                                    ))}
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+                )}
+            </div>
+        </div>
+    );
+};
+
+// --- 6. AUTHENTICATION AND MAIN APP ------------------------------------------
+
+// Login Component
+const LoginComponent: React.FC<{ onLogin: (user: User) => void, users: User[] }> = ({ onLogin, users }) => {
+    const [username, setUsername] = useState('');
+    const [password, setPassword] = useState('');
+    const [error, setError] = useState('');
+
+    const handleSubmit = (e: React.FormEvent) => {
+        e.preventDefault();
+        setError('');
+
+        // Find user and check password (mocking password check)
+        const user = users.find(u => u.username === username && u.passwordHash === password);
+
+        if (user) {
+            onLogin(user);
+        } else {
+            setError('اسم المستخدم أو كلمة المرور غير صحيحة.');
+        }
+    };
+
+    return (
+        <div className={`min-h-screen flex items-center justify-center bg-gray-100`} dir="rtl" style={{ fontFamily: 'Cairo, sans-serif' }}>
+            <div className="w-full max-w-md bg-white p-8 rounded-xl shadow-2xl border border-gray-100">
+                <div className="text-center mb-6">
+                    <h1 className={`text-4xl font-extrabold text-${PRIMARY_COLOR}-800`}>نظام مجمع النعامي</h1>
+                    <p className={`text-gray-500 mt-2 text-${ACCENT_COLOR}-600 font-medium`}>تسجيل الدخول</p>
+                </div>
+                {error && (
+                    <div className="p-3 mb-4 text-sm text-red-800 bg-red-100 rounded-lg text-right">
+                        {error}
+                    </div>
+                )}
+                <form onSubmit={handleSubmit} className="space-y-4">
+                    <input
+                        type="text"
+                        placeholder="اسم المستخدم"
+                        value={username}
+                        onChange={(e) => setUsername(e.target.value)}
+                        className="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-${PRIMARY_COLOR}-500 transition duration-150"
+                        required
+                    />
+                    <input
+                        type="password"
+                        placeholder="كلمة المرور"
+                        value={password}
+                        onChange={(e) => setPassword(e.target.value)}
+                        className="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-${PRIMARY_COLOR}-500 transition duration-150"
+                        required
+                    />
+                    <button
+                        type="submit"
+                        className={`w-full p-3 rounded-lg font-semibold text-white bg-${ACCENT_COLOR}-500 hover:bg-${ACCENT_COLOR}-600 transition duration-150 shadow-md shadow-${ACCENT_COLOR}-500/30`}
+                    >
+                        دخول
+                    </button>
+                </form>
+            </div>
+        </div>
+    );
+};
+
+// Main App Component
+const App: React.FC = () => {
+    // Global State Management
+    const [state, setState] = useLocalStorageState<AppState>(APP_ID, INITIAL_STATE);
+    const [currentUser, setCurrentUser] = useState<User | null>(() => {
+        const storedUser = localStorage.getItem(`${APP_ID}-user`);
+        return storedUser ? JSON.parse(storedUser) : null;
+    });
+    const [currentPage, setCurrentPage] = useState<string>('dashboard');
+    const [isSidebarOpen, setIsSidebarOpen] = useState(false);
+    const [toastMessage, setToastMessage] = useState<{ message: string, type: 'success' | 'error' | 'info' } | null>(null);
+
+    // Persist current user session
+    useEffect(() => {
+        if (currentUser) {
+            localStorage.setItem(`${APP_ID}-user`, JSON.stringify(currentUser));
+        } else {
+            localStorage.removeItem(`${APP_ID}-user`);
+        }
+    }, [currentUser]);
+
+    const handleLogin = (user: User) => {
+        setCurrentUser(user);
+        setToast('تم تسجيل الدخول بنجاح', 'success');
+    };
+
+    const handleLogout = () => {
+        setCurrentUser(null);
+        setCurrentPage('dashboard');
+        setToast('تم تسجيل الخروج', 'info');
+    };
+
+    const setToast = useCallback((message: string, type: 'success' | 'error' | 'info') => {
+        setToastMessage({ message, type });
+    }, []);
+
+    const renderPage = () => {
+        if (!currentUser) return null;
+        switch (currentPage) {
+            case 'dashboard':
+                return <Dashboard state={state} shops={state.shops} contracts={state.contracts} />;
+            case 'structure':
+                return <StructureManager state={state} setState={setState} shops={state.shops} streets={state.streets} setToast={setToast} />;
+            case 'contracts':
+                return <ContractsManager state={state} setState={setState} shops={state.shops} streets={state.streets} setToast={setToast} />;
+            case 'finance':
+                return <FinanceManager state={state} setState={setState} setToast={setToast} />;
+            case 'heirs':
+                return <HeirsManager state={state} setState={setState} setToast={setToast} />;
+            case 'reports-settings':
+                return <ReportsSettings state={state} setState={setState} setToast={setToast} />;
+            default:
+                return <Dashboard state={state} shops={state.shops} contracts={state.contracts} />;
+        }
+    };
+
+    if (!currentUser) {
+        return <LoginComponent onLogin={handleLogin} users={state.users} />;
+    }
+
+    const navigation = [
+        { name: 'الرئيسية', icon: <LayoutDashboard size={20} className="ml-3" />, page: 'dashboard' },
+        { name: 'إدارة الهيكل', icon: <Landmark size={20} className="ml-3" />, page: 'structure' },
+        { name: 'العقود والإيجارات', icon: <FileText size={20} className="ml-3" />, page: 'contracts' },
+        { name: 'المالية والموارد البشرية', icon: <Banknote size={20} className="ml-3" />, page: 'finance' },
+        { name: 'توزيع الأرباح', icon: <Handshake size={20} className="ml-3" />, page: 'heirs' },
+        { name: 'التقارير والإعدادات', icon: <Settings size={20} className="ml-3" />, page: 'reports-settings' },
+    ];
+
+
+    return (
+        // Global RTL and Font Setting
+        <div dir="rtl" className="min-h-screen bg-gray-50 flex" style={{ fontFamily: 'Cairo, sans-serif' }}>
+
+            {/* Global Print Styles */}
+            <style jsx>{`
+                @media print {
+                    .print\:hidden { display: none !important; }
+                    .print\:shadow-none { box-shadow: none !important; }
+                    .print\:border-0 { border: none !important; }
+                    .print\:m-0 { margin: 0 !important; }
+                    .print\:p-0 { padding: 0 !important; }
+                    /* Force content to be visible */
+                    body > * { visibility: hidden; }
+                    #receipt-content, #receipt-content * { visibility: visible; }
+                    #receipt-content { position: fixed; top: 0; right: 0; width: 100%; height: 100%; margin: 0; padding: 0; }
+                }
+                .cairo-font { font-family: 'Cairo', sans-serif; }
+            `}</style>
+
+            {/* Cairo Font Import (External resources are generally disallowed in single-file React/HTML, but required here for compliance) */}
+            <link rel="preconnect" href="https://fonts.googleapis.com" />
+            <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="anonymous" />
+            <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800&display=swap" rel="stylesheet" />
+
+            {/* Sidebar */}
+            <aside
+                className={`fixed inset-y-0 right-0 z-30 transform ${isSidebarOpen ? 'translate-x-0' : 'translate-x-full'} lg:translate-x-0 transition-transform duration-300 ease-in-out lg:static lg:w-64 w-64 bg-${PRIMARY_COLOR}-800 shadow-xl p-4 flex flex-col`}
+            >
+                <div className="flex items-center justify-between lg:justify-start mb-8 border-b border-${PRIMARY_COLOR}-700 pb-4">
+                    <h2 className="text-xl font-bold text-white">مجمع النعامي</h2>
+                    <button onClick={() => setIsSidebarOpen(false)} className="text-white lg:hidden">
+                        <XCircle size={24} />
+                    </button>
+                </div>
+
+                <nav className="flex-grow space-y-2">
+                    {navigation.map(item => (
+                        <SidebarItem
+                            key={item.page}
+                            icon={item.icon}
+                            label={item.name}
+                            active={currentPage === item.page}
+                            onClick={() => { setCurrentPage(item.page); setIsSidebarOpen(false); }}
+                        />
+                    ))}
+                </nav>
+
+                <div className="border-t border-${PRIMARY_COLOR}-700 pt-4 mt-4">
+                    <p className="text-sm text-gray-300 mb-2">مرحباً، {currentUser.username} ({currentUser.role === 'admin' ? 'المدير' : 'موظف'})</p>
+                    <button
+                        onClick={handleLogout}
+                        className="w-full text-right flex items-center p-3 rounded-lg text-red-300 hover:bg-red-700 hover:text-white transition-colors duration-200"
+                    >
+                        <LogOut size={20} className="ml-3" />
+                        <span className="mr-3 text-sm">تسجيل الخروج</span>
+                    </button>
+                </div>
+            </aside>
+
+            {/* Main Content */}
+            <div className="flex-1 flex flex-col overflow-hidden">
+                {/* Header/Mobile Menu Button */}
+                <header className="bg-white shadow-md lg:hidden p-4 flex justify-between items-center">
+                    <button onClick={() => setIsSidebarOpen(true)} className={`text-${PRIMARY_COLOR}-700`}>
+                        <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M4 6h16M4 12h16M4 18h16"></path></svg>
+                    </button>
+                    <h1 className={`text-xl font-bold text-${PRIMARY_COLOR}-800`}>مجمع النعامي</h1>
+                </header>
+
+                <main className="flex-1 overflow-x-hidden overflow-y-auto p-4 md:p-8">
+                    {renderPage()}
+                </main>
+            </div>
+
+            {/* Toast Notification */}
+            <Toast
+                message={toastMessage?.message || null}
+                type={toastMessage?.type || 'info'}
+                onClose={() => setToastMessage(null)}
+            />
+        </div>
+    );
+};
+
+export default App;
